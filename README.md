@@ -13,14 +13,16 @@ The board is not a TVL sort. Implied value is what that TVL would be worth at th
 ## The model
 
 ```
-implied value = TVL × shrunk category multiple × growth × durability × breadth
+implied value = TVL × shrunk category multiple × size × growth × durability × breadth
 ```
 
-Rounded to a whole dollar. If two rows round to the same dollar, the lower one is stepped down by $1 so values are strictly decreasing.
+Rounded to a whole dollar. A product outside TVL × the global p25/p75 × the factor limits is clamped to that edge. If two rows still round to the same dollar, the lower one is stepped down by $1 so values are strictly decreasing.
 
 - **Comps.** Protocols with a positive `mcap_usd` and `tvl_usd`, excluding Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC, and CEX. Those categories' market cap over TVL is a different object.
 - **Winsor and trim.** Each raw mcap/TVL ratio is capped at the snapshot's 10th and 90th percentiles, so one ~400× print cannot become a one-comp category median. Samples of 8 or more then drop the outer 10% (at least one point each side). Quartiles are taken on what remains.
 - **Shrinkage.** A category's p25, median, and p75 are blended toward the all-category quartiles with prior k = 10: weight = n / (n + 10). A category with no comps uses the global quartiles alone. Low and high on each row are the same product with the shrunk p25 and p75.
+- **Size.** On the comps, log mcap/TVL falls as log TVL rises. The factor is (TVL / median comp TVL) raised to that slope, clamped to 0.80–1.20. The raw power is shown when the clamp binds.
+- **Leave-one-out.** Each live token is predicted from the others only: refit the fences, quartiles, shrinkage and size slope, then cap = TVL × shrunk median × size factor. The page reports Spearman and median absolute percentage error against the actual caps, next to the same figures for TVL alone.
 - **Growth.** Clamp the 7-day TVL change to −30%…+40%, then `1 + 0.125 × tanh(clamped / 20)`. A missing change stays at 1. On this snapshot the comps' correlation with the log multiple is slightly negative, so the band is deliberately small.
 - **Durability.** `0.94 + 0.12 × (1 − e^(−days / 450))`, with days = `as_of − listed_at`. A missing `listed_at` uses the median age of pre-token protocols that have one, and the row is marked estimated.
 - **Breadth.** Comp residual (winsorized multiple / category median) by chain-count bucket (1, 2–3, 4–8, 9+), shrunk toward 1 with prior 12 and clamped to 0.95–1.05.

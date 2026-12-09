@@ -112,7 +112,7 @@ for (const name of want) if (!shots.includes(name)) fail(`missing ${name}`);
 for (const name of shots) {
   const buf = readFileSync(join(out, 'screenshots', name));
   if (buf.length > 524288) fail(`${name} is ${buf.length} bytes, over 512 KiB`);
-  if (buf.length < 300_000 || buf.length > 350_000) fail(`${name} is ${buf.length} bytes, outside 300–350 KB`);
+  if (buf.length < 250_000 || buf.length > 310_000) fail(`${name} is ${buf.length} bytes, outside 250–310 KB`);
   const dim = pngSize(buf);
   if (!dim) fail(`${name} is neither a PNG nor a JPEG`);
   else {

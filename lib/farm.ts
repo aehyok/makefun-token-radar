@@ -402,7 +402,7 @@ export function buildFarm(p: Protocol, age: number | null, asOf: string): BuiltF
       time: `${hold.days} days, about 5 minutes a week`,
     },
     {
-      text: `Write the address, the UTC dates, the ${usd(capital)} size and every transaction hash in a local note. Round-trip gas on ${primary} is about ${usd(gasTotal)}: ${usd(openGas)} to open, ${usd(secondGas)} for the second action, ${usd(exitGas)} to exit.${slipBit} ${p.name} records no token in the ${asOf} snapshot (no gecko id and no symbol).`,
+      text: `Write the address, the UTC dates, the ${usd(capital)} size and every transaction hash in a local note. Round-trip gas on ${primary} is about ${usd(gasTotal)}: ${usd(openGas)} to open, ${usd(secondGas)} for the second action, ${usd(exitGas)} to exit.${slipBit} Scale: Ethereum about $12 an action, an L2 about $0.15, Solana about $0.05. Priced at ${primary}. ${p.name} records no token in the ${asOf} snapshot (no gecko id and no symbol).`,
       cost: slip > 0 ? `${usd(gasTotal)} of gas, plus about ${usd(slip)} of slippage or premium` : `${usd(gasTotal)} of gas, and no separate slippage line`,
       time: '10 minutes to write the note',
     },

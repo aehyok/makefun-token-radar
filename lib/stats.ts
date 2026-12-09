@@ -48,6 +48,58 @@ export function robustQuartiles(values: number[]): Quartiles {
   };
 }
 
+/** Ordinary least squares of y on x. Slope is in y-units per x-unit. */
+export function ols(xs: number[], ys: number[]): { a: number; b: number } | null {
+  const n = xs.length;
+  if (n < 3 || ys.length !== n) return null;
+  let sx = 0;
+  let sy = 0;
+  for (let i = 0; i < n; i++) {
+    sx += xs[i]!;
+    sy += ys[i]!;
+  }
+  const mx = sx / n;
+  const my = sy / n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    const a = xs[i]! - mx;
+    num += a * (ys[i]! - my);
+    den += a * a;
+  }
+  if (den === 0) return null;
+  const b = num / den;
+  return { a: my - b * mx, b };
+}
+
+/** Average ranks for ties, then Pearson's correlation of the ranks. */
+export function spearman(xs: number[], ys: number[]): number | null {
+  if (xs.length !== ys.length || xs.length < 3) return null;
+  const rank = (values: number[]): number[] => {
+    const order = values.map((v, i) => ({ v, i })).sort((p, q) => p.v - q.v || p.i - q.i);
+    const out = new Array<number>(values.length);
+    let i = 0;
+    while (i < order.length) {
+      let j = i;
+      while (j + 1 < order.length && order[j + 1]!.v === order[i]!.v) j++;
+      const avg = (i + j) / 2 + 1;
+      for (let k = i; k <= j; k++) out[order[k]!.i] = avg;
+      i = j + 1;
+    }
+    return out;
+  };
+  const fit = pearson(rank(xs), rank(ys));
+  return fit ? fit.r : null;
+}
+
+export function median(values: number[]): number {
+  if (values.length === 0) throw new Error('median of an empty sample');
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid]!;
+  return (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
 export function pearson(xs: number[], ys: number[]): { r: number; slope: number } | null {
   const n = xs.length;
   if (n < 3 || ys.length !== n) return null;

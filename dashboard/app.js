@@ -50,8 +50,13 @@
   }
 
   // The board's dollar figure. Factors are the ones the model stored on the row.
-  function impliedProduct(tvl, multiple, growth, maturity, breadth) {
-    return Math.max(1, Math.round(tvl * multiple * growth * maturity * breadth));
+  function impliedProduct(tvl, multiple, size, growth, maturity, breadth) {
+    return Math.max(1, Math.round(tvl * multiple * size * growth * maturity * breadth));
+  }
+
+  function applied(r) {
+    var f = r.model;
+    return f.multiple * f.size_factor * f.growth_factor * f.maturity_factor * f.breadth_factor;
   }
 
   function readHash() {
@@ -141,7 +146,8 @@
       ['On the board', String(DATA.rows.length), 'Pre-token protocols, eligible under the watchlist rule'],
       ['Watchlist', watchlistOnBoard() + ' / ' + DATA.watchlist_size, 'Every watchlist slug is ranked'],
       ['Median multiple', fmtX(g.p50, 3), g.n + ' comps, trimmed to ' + g.used],
-      ['Not a TVL sort', String(movedCount()), 'Value rank differs from TVL rank'],
+      ['Live-cap check', DATA.model.validation.spearman == null ? '—' : DATA.model.validation.spearman.toFixed(2),
+        'MdAPE ' + (DATA.model.validation.mdape == null ? '—' : DATA.model.validation.mdape.toFixed(0) + '%') + ' · TVL alone ' + (DATA.model.validation.spearman_tvl == null ? '—' : DATA.model.validation.spearman_tvl.toFixed(2))],
     ];
     return '<section class="kpis">' + cards.map(function (c) {
       return '<article class="kpi"><div class="k">' + esc(c[0]) + '</div><div class="v">' + esc(c[1]) + '</div><div class="s">' + esc(c[2]) + '</div></article>';
@@ -150,10 +156,13 @@
 
   function formulaStrip() {
     var g = DATA.model.global;
-    return '<p class="formula"><b>Implied value</b> = TVL × shrunk category mcap/TVL × growth × durability × breadth. ' +
-      'Global trimmed median <b>' + esc(fmtX(g.p50, 3)) + '</b> ' +
-      '(p25 ' + esc(fmtX(g.p25, 3)) + ', p75 ' + esc(fmtX(g.p75, 3)) + ') from ' + g.n + ' live comps. ' +
-      'Not a prediction that a token is issued.</p>';
+    var v = DATA.model.validation;
+    return '<p class="formula"><b>Implied value</b> = TVL × category multiple × size × growth × durability × breadth. ' +
+      'Trimmed median <b>' + esc(fmtX(g.p50, 3)) + '</b> ' +
+      '(p25 ' + esc(fmtX(g.p25, 3)) + ', p75 ' + esc(fmtX(g.p75, 3)) + '). ' +
+      'Spearman ' + (v.spearman == null ? '—' : v.spearman.toFixed(2)) +
+      ', MdAPE ' + (v.mdape == null ? '—' : v.mdape.toFixed(0) + '%') +
+      ' on ' + v.n + ' leave-one-out caps. Not a prediction that a token is issued.</p>';
   }
 
   function options(list, current, allLabel) {
@@ -204,7 +213,7 @@
     if (key === 'tvl') return r.tvl_usd;
     if (key === 'growth') return r.change_7d;
     if (key === 'age') return r.age_days;
-    if (key === 'multiple') return r.model.multiple;
+    if (key === 'multiple') return applied(r);
     if (key === 'implied') return r.implied_value_usd;
     return null;
   }
@@ -246,12 +255,12 @@
 
   function filters(shown) {
     return '<div class="filters">' +
-      '<label class="field"><span>Search</span><input id="q" type="text" value="' + esc(S.q) + '" placeholder="Name, slug, chain" autocomplete="off" spellcheck="false"></label>' +
-      '<label class="field"><span>Category</span><select id="cat">' + options(categories(), S.cat, 'All categories') + '</select></label>' +
-      '<label class="field"><span>Chain</span><select id="chain">' + options(chains(), S.chain, 'All chains') + '</select></label>' +
-      '<label class="field narrow"><span>Min TVL</span><input id="min" inputmode="numeric" value="' + esc(S.min) + '" placeholder="any"></label>' +
-      '<label class="field narrow"><span>Min 7d %</span><input id="g" value="' + esc(S.growth) + '" placeholder="any"></label>' +
-      '<label class="field narrow"><span>Min age</span><input id="age" inputmode="numeric" value="' + esc(S.age) + '" placeholder="any"></label>' +
+      '<label class="field' + (S.q ? ' on' : '') + '"><span>Search</span><input id="q" type="text" value="' + esc(S.q) + '" placeholder="Name, slug, chain" autocomplete="off" spellcheck="false"></label>' +
+      '<label class="field' + (S.cat ? ' on' : '') + '"><span>Category</span><select id="cat">' + options(categories(), S.cat, 'All categories') + '</select></label>' +
+      '<label class="field' + (S.chain ? ' on' : '') + '"><span>Chain</span><select id="chain">' + options(chains(), S.chain, 'All chains') + '</select></label>' +
+      '<label class="field narrow' + (S.min ? ' on' : '') + '"><span>Min TVL</span><input id="min" inputmode="numeric" value="' + esc(S.min) + '" placeholder="any"></label>' +
+      '<label class="field narrow' + (S.growth !== '' ? ' on' : '') + '"><span>Min 7d %</span><input id="g" value="' + esc(S.growth) + '" placeholder="any"></label>' +
+      '<label class="field narrow' + (S.age !== '' ? ' on' : '') + '"><span>Min age</span><input id="age" inputmode="numeric" value="' + esc(S.age) + '" placeholder="any"></label>' +
       '<button type="button" class="wl" data-act="wl" aria-pressed="' + (S.wl ? 'true' : 'false') + '">Watchlist</button>' +
       '<button type="button" class="clear" data-act="clear">Clear</button>' +
       '<div class="count">' + shown + ' of ' + DATA.rows.length + '</div></div>' + chips();
@@ -260,7 +269,7 @@
   function table(rows) {
     var head = '<tr>' + th('rank', 'Rank', false) + th('name', 'Protocol', false) + th('category', 'Category', false) +
       th('chains', 'Chains', false) + th('tvl', 'TVL', true) + th('growth', '7d', true) + th('age', 'Age', true) +
-      th('multiple', 'Multiple', true) + th('implied', 'Implied', true) + '</tr>';
+      th('multiple', 'Applied', true) + th('implied', 'Implied', true) + '</tr>';
     if (!rows.length) {
       return '<div class="panel"><p class="empty">No protocol matches these filters. Clear one of them, or the watchlist flag.</p></div>';
     }
@@ -270,13 +279,14 @@
       return '<tr data-href="#/p/' + esc(r.slug) + '">' +
         '<td class="rank">' + r.rank + '</td>' +
         '<td><div class="name-cell"><a href="#/p/' + esc(encodeURIComponent(r.slug)) + '">' + esc(r.name) + '</a>' +
+        '<span class="call ' + r.verdict.toLowerCase() + '" title="' + esc(r.verdict_why) + '">' + esc(r.verdict) + '</span>' +
         (r.watchlist ? '<span class="watch">List</span>' : '') + '</div></td>' +
         '<td>' + esc(r.category || '—') + '</td>' +
         '<td class="chains" title="' + esc(r.chains.join(', ')) + '">' + chainCell(r.chains) + '</td>' +
         '<td class="num" title="' + esc(fmtUsd(r.tvl_usd)) + '">' + esc(fmtCompact(r.tvl_usd)) + '</td>' +
         '<td class="num ' + cls + '">' + esc(fmtPct(pct)) + '</td>' +
         '<td class="num">' + esc(fmtAge(r.age_days, r.age_imputed)) + '</td>' +
-        '<td class="num">' + esc(fmtX(r.model.multiple, 2)) + '</td>' +
+        '<td class="num" title="' + esc(fmtX(applied(r), 4)) + '">' + esc(fmtX(applied(r), 2)) + '</td>' +
         '<td class="num" title="' + esc(fmtUsd(r.implied_value_usd)) + '">' + esc(fmtCompact(r.implied_value_usd)) + '</td>' +
         '</tr>';
     }).join('');
@@ -288,7 +298,7 @@
     return header() + '<main class="wrap" id="content"><div class="lede"><div><h1>What a token would clear at, on today\'s comps.</h1>' +
       '<p>Protocols that record no token, ranked by TVL times the market-cap multiple of tokens that already trade in the same category. The watchlist is the floor, not the list.</p></div></div>' +
       kpis() + formulaStrip() + filters(rows.length) + table(rows) +
-      '<p class="foot">Model ' + esc(DATA.model.version) + ' · ' + DATA.protocol_count + ' protocols in the snapshot · ' + DATA.rows.length + ' on this board.</p></main>';
+      '<p class="foot">Model ' + esc(DATA.model.version) + ' · ' + DATA.protocol_count + ' protocols in the snapshot · ' + DATA.rows.length + ' on this board · ' + movedCount() + ' ranks differ from TVL order. Farm, Watch and Skip are rules on age, the 7-day change and whether the category has a comp.</p></main>';
   }
 
   function findRow(slug) {
@@ -302,30 +312,44 @@
     return null;
   }
 
+  function checkLine(row) {
+    var v = DATA.model.validation;
+    var clamp = row.clamp === 'floor' ? 'Clamped up to the floor.' : row.clamp === 'ceiling' ? 'Clamped down to the ceiling.' : 'Not clamped.';
+    var sp = v.spearman == null ? '—' : v.spearman.toFixed(2);
+    var md = v.mdape == null ? '—' : v.mdape.toFixed(0) + '%';
+    var spT = v.spearman_tvl == null ? '—' : v.spearman_tvl.toFixed(2);
+    var mdB = v.mdape_baseline == null ? '—' : v.mdape_baseline.toFixed(0) + '%';
+    return '<p class="checkline">The same multiple predicts live tokens\' caps with Spearman ' + sp +
+      ', MdAPE ' + md + ' (TVL alone ' + spT + ', ' + mdB + '). Band ' +
+      esc(fmtCompact(row.floor_usd)) + '–' + esc(fmtCompact(row.ceiling_usd)) + '. ' + clamp + '</p>';
+  }
+
   function renderDetail() {
     var row = findRow(S.slug);
     if (!row) {
       return header() + '<main class="wrap" id="content"><a class="back" href="' + esc(lastBoard) + '">Board</a><h1>Not on the board</h1><p class="note">No ranked protocol has the slug ' + esc(S.slug) + '.</p></main>';
     }
     var f = row.model;
-    var product = impliedProduct(row.tvl_usd, f.multiple, f.growth_factor, f.maturity_factor, f.breadth_factor);
-    var low = impliedProduct(row.tvl_usd, f.multiple_low, f.growth_factor, f.maturity_factor, f.breadth_factor);
-    var high = impliedProduct(row.tvl_usd, f.multiple_high, f.growth_factor, f.maturity_factor, f.breadth_factor);
+    var product = impliedProduct(row.tvl_usd, f.multiple, f.size_factor, f.growth_factor, f.maturity_factor, f.breadth_factor);
+    var low = impliedProduct(row.tvl_usd, f.multiple_low, f.size_factor, f.growth_factor, f.maturity_factor, f.breadth_factor);
+    var high = impliedProduct(row.tvl_usd, f.multiple_high, f.size_factor, f.growth_factor, f.maturity_factor, f.breadth_factor);
     var span = Math.max(1, high - low);
     var pos = Math.max(0, Math.min(100, ((product - low) / span) * 100));
     var delta = row.tvl_rank - row.rank;
     var move = delta === 0 ? 'Same place as a pure TVL sort.' : (delta > 0 ? 'Up ' + delta : 'Down ' + (-delta)) + ' versus a pure TVL sort (TVL rank ' + row.tvl_rank + ').';
     var shrink = !f.comp_n
-      ? 'No live comp in ' + (row.category || 'this category') + '. The multiple is the all-category median.'
-      : 'n=' + f.comp_n + ', weight ' + f.weight.toFixed(3) + ' on the category median ' + fmtX(f.multiple_raw, 3) + ' and ' + (1 - f.weight).toFixed(3) + ' on the global median ' + fmtX(f.multiple_global, 3) + '.';
+      ? 'No live comp in ' + (row.category || 'this category') + '. Uses the all-category median.'
+      : 'n=' + f.comp_n + ', weight ' + f.weight.toFixed(2) + ' on ' + fmtX(f.multiple_raw, 2) + ' and ' + (1 - f.weight).toFixed(2) + ' on the global ' + fmtX(f.multiple_global, 2) + '.';
+    var sizeClamped = Math.abs(f.size_raw - f.size_factor) > 1e-6;
+    var sizeWhy = 'Raw ' + f.size_raw.toFixed(2) + ' = (TVL / $' + Math.round(DATA.model.size.ref_tvl / 1e6) + 'M)^' + DATA.model.size.slope.toFixed(2) +
+      (sizeClamped ? ', clamped to ' + DATA.model.size.min + '–' + DATA.model.size.max + '.' : ', inside the clamp.');
     var growthWhy = f.growth_raw == null
-      ? '7-day change is unreported, so the factor is 1.'
-      : '7-day ' + fmtPct(f.growth_raw) + (f.growth_used !== f.growth_raw ? ' clamped to ' + fmtPct(f.growth_used) : '') + '. Factor = 1 + 0.125 × tanh(clamped ÷ 20), clamp −30% to +40%.';
-    var ageWhy = (row.age_imputed ? 'DefiLlama reports no listed_at, so age is the pre-token median ' + row.age_days + 'd. ' : row.age_days + ' days since listed_at. ') +
-      'Factor = 0.94 + 0.12 × (1 − e^(−days / 450)).';
+      ? '7-day change unreported, so the factor is 1.'
+      : '7-day ' + fmtPct(f.growth_raw) + (f.growth_used !== f.growth_raw ? ', clamped to ' + fmtPct(f.growth_used) : '') + '.';
+    var ageWhy = (row.age_imputed ? 'DefiLlama reports no listed_at; age is the pre-token median, ' + row.age_days + 'd.' : row.age_days + ' days since listed_at.');
     var bkt = bucketOf(f.breadth_bucket);
-    var breadthWhy = f.chain_count + ' chain' + (f.chain_count === 1 ? '' : 's') + ', bucket ' + f.breadth_bucket + '. ' +
-      (bkt && bkt.residual_median != null ? 'Comp residual median ' + bkt.residual_median.toFixed(2) + ' (n=' + bkt.n + '), shrunk toward 1 and clamped to 0.95–1.05.' : 'No comps in this bucket; factor is 1.');
+    var breadthWhy = f.chain_count + ' chain' + (f.chain_count === 1 ? '' : 's') + ', bucket ' + f.breadth_bucket +
+      (bkt && bkt.residual_median != null ? '. Residual median ' + bkt.residual_median.toFixed(2) + ', n=' + bkt.n + '.' : '.');
     var tie = row.implied_value_usd === row.formula_usd ? '' :
       '<tr><th>Rank value</th><td class="num">' + esc(fmtUsd(row.implied_value_usd)) + '</td><td class="why">A $1 step keeps values strictly decreasing. The formula rounded to ' + esc(fmtUsd(row.formula_usd)) + '.</td></tr>';
 
@@ -333,14 +357,15 @@
       return '<tr class="' + (cls || '') + '"><th>' + label + '</th><td class="num">' + esc(num) + '</td><td class="why">' + esc(why) + '</td></tr>';
     }
     var ledger = '<table class="ledger">' +
-      ledgerRow('TVL', fmtUsd(row.tvl_usd), 'Whole dollars from the snapshot, truncated, not rounded up.') +
+      ledgerRow('TVL', fmtUsd(row.tvl_usd), 'Whole dollars, truncated.') +
       ledgerRow('× multiple', fmtX(f.multiple, 4), shrink) +
+      ledgerRow('× size', f.size_factor.toFixed(4), sizeWhy) +
       ledgerRow('× growth', f.growth_factor.toFixed(4), growthWhy) +
       ledgerRow('× durability', f.maturity_factor.toFixed(4), ageWhy) +
       ledgerRow('× breadth', f.breadth_factor.toFixed(4), breadthWhy) +
-      ledgerRow('= base', fmtUsd(product), 'Rounded to the dollar. Low ' + fmtUsd(low) + ' uses the shrunk p25; high ' + fmtUsd(high) + ' uses the shrunk p75.', 'total') +
+      ledgerRow('= base', fmtUsd(product), 'Low and high cards use the shrunk p25 and p75.', 'total') +
       tie + '</table>' +
-      '<p class="product">' + esc(fmtUsd(row.tvl_usd).replace('$', '')) + ' × ' + f.multiple + ' × ' + f.growth_factor + ' × ' + f.maturity_factor + ' × ' + f.breadth_factor + ' = ' + esc(fmtUsd(product)) + '</p>';
+      '<p class="product">' + esc(fmtUsd(row.tvl_usd).replace('$', '')) + ' × ' + f.multiple + ' × ' + f.size_factor + ' × ' + f.growth_factor + ' × ' + f.maturity_factor + ' × ' + f.breadth_factor + ' = ' + esc(fmtUsd(product)) + '</p>';
 
     var comps = row.nearest.map(function (c) {
       return '<tr><td>' + esc(c.name) + '<div class="muted">' + esc(c.category || '—') + '</div></td>' +
@@ -350,7 +375,7 @@
         '<td><span class="tag' + (c.same_category ? ' same' : '') + '">' + (c.same_category ? 'Same category' : 'Nearest TVL') + '</span></td></tr>';
     }).join('');
     var compCard = '<section class="card"><h2>Comps beside this TVL</h2>' +
-      '<p class="note">The quartile uses every winsorized comp in the category' + (f.comp_n ? ' (' + f.comp_n + ')' : '') + ', not only these four. These are the closest by log TVL, category first.</p>' +
+      '<p class="note">Closest by log TVL, same category first. The quartile uses every category comp' + (f.comp_n ? ' (' + f.comp_n + ')' : '') + ', not only these four.</p>' +
       '<table class="comp-table"><thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Mcap</th><th class="num">Mcap/TVL</th><th></th></tr></thead><tbody>' +
       comps + '</tbody></table></section>';
 
@@ -373,15 +398,16 @@
       '<div class="who"><div><h1>' + esc(row.name) + '</h1><p class="meta">' + esc(row.category || 'Uncategorized') +
       ' · ' + esc(row.chains.slice(0, 4).join(', ')) + (row.chains.length > 4 ? ' +' + (row.chains.length - 4) : '') +
       (row.watchlist ? ' · watchlist' : ' · below the watchlist floor') +
-      ' · records no token</p></div><p class="move">Value rank ' + row.rank + ' of ' + DATA.rows.length + '<br>' + esc(move) + '</p></div>' +
+      ' · records no token</p></div><p class="move"><span class="call ' + row.verdict.toLowerCase() + '">' + esc(row.verdict) + '</span><br>Value rank ' + row.rank + ' of ' + DATA.rows.length + '<br>' + esc(move) + '</p></div>' +
       '<section class="ranges">' +
       '<article class="range"><div class="k">Low</div><div class="v">' + esc(fmtCompact(low)) + '</div><div class="s">Shrunk p25 multiple ' + esc(fmtX(f.multiple_low, 3)) + '</div></article>' +
       '<article class="range base"><div class="k">Base · rank ' + row.rank + '</div><div class="v">' + esc(fmtCompact(product)) + '</div><div class="s">' + esc(fmtUsd(product)) + '</div>' +
       '<div class="band" title="Base inside the low to high band"><i style="left:' + pos.toFixed(1) + '%"></i></div></article>' +
       '<article class="range"><div class="k">High</div><div class="v">' + esc(fmtCompact(high)) + '</div><div class="s">Shrunk p75 multiple ' + esc(fmtX(f.multiple_high, 3)) + '</div></article>' +
       '</section>' +
+      checkLine(row) +
       '<div class="detail-grid"><section class="card"><h2>Arithmetic</h2>' + ledger + '</section>' + compCard + '</div>' +
-      '<section class="card"><h2>Farm plan</h2><p class="note">A probe sized from TVL, on the first chain DefiLlama lists. Costs are planning figures, not quotes. ' + esc(row.name) + ' records no token in this snapshot.</p><ol class="plan">' + steps + '</ol></section>' +
+      '<section class="card"><h2>Farm plan</h2><p class="note">Planning figures for the first listed chain, not quotes. ' + esc(row.name) + ' records no token in this snapshot.</p><ol class="plan">' + steps + '</ol></section>' +
       '<section class="card" style="margin-top:12px"><h2>Snapshot fields</h2><div class="raw">' + raw + '</div></section>' +
       '</main>';
   }
@@ -446,7 +472,17 @@
       return '<tr><td>' + esc(x.id) + '</td><td class="num">' + x.n + '</td><td class="num">' + (x.residual_median == null ? '—' : x.residual_median.toFixed(3)) + '</td><td class="num">' + x.factor.toFixed(3) + '</td></tr>';
     }).join('');
     return header() + '<main class="wrap" id="content"><div class="lede"><div><h1>How a row gets its number.</h1>' +
-      '<p class="note">The same function scores every protocol. No name is special-cased. The function the page multiplies is <span class="mono">impliedProduct</span>: TVL times four factors, rounded to the dollar.</p></div></div>' +
+      '<p class="note">The same function scores every protocol. No name is special-cased. <span class="mono">impliedProduct</span> multiplies TVL by the category multiple, the size factor, growth, durability and breadth, then rounds to the dollar.</p></div></div>' +
+      '<h2 class="section">Does the multiple predict a live cap?</h2>' +
+      '<p class="note">Each of the ' + m.validation.n + ' live tokens is held out in turn. Winsor fences, trimmed quartiles, category shrinkage and the size slope are refit on the rest. Predicted cap = TVL × that shrunk median × that size factor. Spearman against the actual cap is ' +
+      (m.validation.spearman == null ? 'n/a' : m.validation.spearman.toFixed(2)) + ' and the median absolute percentage error is ' +
+      (m.validation.mdape == null ? 'n/a' : m.validation.mdape.toFixed(1) + '%') + '. Ranking by TVL alone scores Spearman ' +
+      (m.validation.spearman_tvl == null ? 'n/a' : m.validation.spearman_tvl.toFixed(2)) + ' and MdAPE ' +
+      (m.validation.mdape_baseline == null ? 'n/a' : m.validation.mdape_baseline.toFixed(1) + '%') + '. The typical prediction is off by a factor of ' +
+      (m.validation.median_factor == null ? 'n/a' : m.validation.median_factor.toFixed(1)) + ', and the low-to-high band covers ' +
+      (m.validation.band_coverage == null ? 'n/a' : Math.round(m.validation.band_coverage * 100) + '%') + ' of live caps. Category comps move the level. They do not beat TVL as a ranking of caps, because mcap/TVL is wide. The band is that width. Log TVL and the log multiple move together with Spearman ' +
+      (m.size.spearman == null ? 'n/a' : m.size.spearman.toFixed(2)) + ' (slope ' + m.size.slope.toFixed(2) + '); the size factor is that slope, clamped to ' + m.size.min + '–' + m.size.max + ' around the median comp TVL of ' + esc(fmtUsd(m.size.ref_tvl)) + '.</p>' +
+      '<p class="note">A row whose product falls outside TVL × the global p25 or p75 × the lowest or highest legal growth, durability, breadth and size is clamped to that edge, and the detail view says so. Farm means listed at least a year, 7-day change better than −10% or unreported, and at least one category comp. Skip means listed under 90 days, age estimated, 7-day TVL at or below −15%, or TVL under $10M. Watch is everything else.</p>' +
       '<h2 class="section">Who is ranked</h2>' +
       '<p class="note">A protocol is on the board when gecko id, symbol and market cap are all null, and it is not a wrapped, staked or bridged product: category not Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC or CEX; name without the whole words wrapped, staked or staking; name not starting with Binance, Coinbase, Bybit, Kraken, Bitget, OKX, Bitfinex or Gemini; name not ending in a version marker. Every watchlist slug is included even if one of those rules would drop it. Live tokens are the other view.</p>' +
       '<h2 class="section">The multiple</h2>' +

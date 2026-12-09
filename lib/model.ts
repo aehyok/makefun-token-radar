@@ -8,10 +8,10 @@
 // quartile. Nothing in the rank is a list of protocol names.
 
 import { buildFarm } from './farm.ts';
-import { pearson, quantile, robustQuartiles, round6 } from './stats.ts';
+import { median, ols, pearson, quantile, robustQuartiles, round6, spearman } from './stats.ts';
 import type { FarmPart, Protocol, Snapshot } from './types.ts';
 
-export const MODEL_VERSION = 'unissued-2';
+export const MODEL_VERSION = 'unissued-3';
 
 /** How many hypothetical comps sit at the global quartile when a category is thin. */
 export const PRIOR_K = 10;
@@ -28,6 +28,14 @@ export const GROWTH_DIV = 20;
 export const MATURITY_FLOOR = 0.94;
 export const MATURITY_SPAN = 0.12;
 export const MATURITY_TAU = 450;
+
+/**
+ * Live tokens with more TVL trade at a lower mcap/TVL. The slope is fitted on
+ * the comps; the factor applied to a row is (TVL / median comp TVL) ^ slope,
+ * then clamped so one giant book cannot be marked at a few cents on the dollar.
+ */
+export const SIZE_MIN = 0.8;
+export const SIZE_MAX = 1.2;
 
 /** Wrapper and venue categories. Their mcap/TVL is a different object from an operating protocol's token. */
 export const WRAPPER_CATEGORIES = ['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX'] as const;
@@ -148,6 +156,8 @@ export interface FactorSet {
   breadth_bucket: string;
   breadth_factor: number;
   chain_count: number;
+  size_factor: number;
+  size_raw: number;
 }
 
 export interface BoardRow {
@@ -171,6 +181,11 @@ export interface BoardRow {
   formula_usd: number;
   low_usd: number;
   high_usd: number;
+  floor_usd: number;
+  ceiling_usd: number;
+  clamp: 'floor' | 'ceiling' | null;
+  verdict: 'FARM' | 'WATCH' | 'SKIP';
+  verdict_why: string;
   model: FactorSet;
   nearest: NearestComp[];
   farm: FarmPart[];
@@ -209,6 +224,28 @@ export interface ModelMeta {
   categories: Record<string, CategoryFit>;
   comps: CompRecord[];
   token_no_mcap: number;
+  size: {
+    slope: number;
+    ref_tvl: number;
+    min: number;
+    max: number;
+    spearman: number | null;
+  };
+  validation: {
+    n: number;
+    spearman: number | null;
+    spearman_tvl: number | null;
+    mdape: number | null;
+    mdape_baseline: number | null;
+    median_factor: number | null;
+    band_coverage: number | null;
+  };
+  bounds: {
+    growth: [number, number];
+    maturity: [number, number];
+    breadth: [number, number];
+    size: [number, number];
+  };
 }
 
 export interface RadarData {
@@ -241,12 +278,59 @@ export function maturityFactor(days: number): number {
   return round6(MATURITY_FLOOR + MATURITY_SPAN * (1 - Math.exp(-d / MATURITY_TAU)));
 }
 
-function dollars(tvl: number, multiple: number, growth: number, maturity: number, breadth: number): number {
-  const v = Math.round(tvl * multiple * growth * maturity * breadth);
+export function growthBounds(): [number, number] {
+  return [growthFactor(GROWTH_LO).factor, growthFactor(GROWTH_HI).factor];
+}
+
+export function maturityBounds(): [number, number] {
+  return [maturityFactor(0), round6(MATURITY_FLOOR + MATURITY_SPAN)];
+}
+
+/** (tvl / ref) ^ slope, clamped. Raw is the unclamped power. */
+export function sizeFactor(tvl: number, ref: number, slope: number): { raw: number; factor: number } {
+  const base = Math.max(1, tvl);
+  const pivot = Math.max(1, ref);
+  const raw = Math.exp(slope * Math.log(base / pivot));
+  const factor = Math.min(SIZE_MAX, Math.max(SIZE_MIN, raw));
+  return { raw: round6(raw), factor: round6(factor) };
+}
+
+function dollars(tvl: number, multiple: number, size: number, growth: number, maturity: number, breadth: number): number {
+  const v = Math.round(tvl * multiple * size * growth * maturity * breadth);
   if (!Number.isSafeInteger(v) || v > 100_000_000_000_000) {
     throw new Error(`implied value out of range for tvl ${tvl}`);
   }
   return Math.max(1, v);
+}
+
+export interface Call {
+  call: 'FARM' | 'WATCH' | 'SKIP';
+  why: string;
+}
+
+/** A probe call from the row's own age, 7-day change, TVL and comp count. No name is special. */
+export function farmCall(ageDays: number, imputed: boolean, change: number | null, tvl: number, compN: number): Call {
+  const why: string[] = [];
+  const falling = change !== null && change <= -15;
+  const young = imputed || ageDays < 90;
+  const thin = tvl < 10_000_000;
+  if (imputed) why.push('DefiLlama reports no listed_at, so age is estimated');
+  else if (ageDays < 90) why.push(`listed ${ageDays} days`);
+  if (falling) why.push(`7-day TVL ${change}%`);
+  if (thin) why.push('TVL under $10M');
+  if (young || falling || thin) return { call: 'SKIP', why: why.join('; ') };
+  const seasoned = ageDays >= 365;
+  const steady = change === null || change > -10;
+  const backed = compN >= 1;
+  if (seasoned && steady && backed) {
+    const bits = [`listed ${ageDays} days`, `${compN} category comp${compN === 1 ? '' : 's'}`];
+    if (change !== null) bits.push(`7-day ${change}%`);
+    return { call: 'FARM', why: bits.join('; ') };
+  }
+  if (!seasoned) why.push(`listed ${ageDays} days, under a year`);
+  if (!steady && change !== null) why.push(`7-day ${change}%`);
+  if (!backed) why.push('no live comp in the category; the multiple is the global one');
+  return { call: 'WATCH', why: why.join('; ') || 'mixed signals, so the probe waits' };
 }
 
 function blend(n: number, raw: number | null, global: number): { weight: number; value: number } {
@@ -266,9 +350,84 @@ interface Scored {
   imputed: boolean;
   factors: FactorSet;
   formula: number;
+  rankBase: number;
   low: number;
   high: number;
+  floor: number;
+  ceiling: number;
+  clamp: 'floor' | 'ceiling' | null;
   nearest: NearestComp[];
+}
+
+interface LoRow {
+  category: string;
+  tvl: number;
+  mcap: number;
+  raw: number;
+}
+
+/**
+ * Each live token is predicted from the other live tokens only: refit the
+ * winsor fences, the trimmed quartiles, the category shrinkage and the size
+ * slope with that token removed. Predicted cap = TVL × shrunk median × size factor.
+ */
+function leaveOneOut(rows: LoRow[]): ModelMeta['validation'] {
+  const preds: number[] = [];
+  const bases: number[] = [];
+  const actuals: number[] = [];
+  const tvls: number[] = [];
+  const apes: number[] = [];
+  const baseApes: number[] = [];
+  const factors: number[] = [];
+  let inside = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const held = rows[i]!;
+    const rest = rows.filter((_, j) => j !== i);
+    const sorted = rest.map((r) => r.raw).sort((a, b) => a - b);
+    const lo = quantile(sorted, 0.1);
+    const hi = quantile(sorted, 0.9);
+    const win = (x: number): number => Math.min(hi, Math.max(lo, x));
+    const wins = rest.map((r) => win(r.raw));
+    const gq = robustQuartiles(wins);
+    const catVals = rest.filter((r) => r.category === held.category).map((r) => win(r.raw));
+    let p25 = gq.p25;
+    let p50 = gq.p50;
+    let p75 = gq.p75;
+    if (catVals.length > 0) {
+      const q = robustQuartiles(catVals);
+      const w = catVals.length / (catVals.length + PRIOR_K);
+      p25 = w * q.p25 + (1 - w) * gq.p25;
+      p50 = w * q.p50 + (1 - w) * gq.p50;
+      p75 = w * q.p75 + (1 - w) * gq.p75;
+    }
+    const fit = ols(rest.map((r) => Math.log(r.tvl)), wins.map((v) => Math.log(Math.max(v, 1e-9))));
+    const ref = median(rest.map((r) => r.tvl));
+    const size = fit ? sizeFactor(held.tvl, ref, fit.b).factor : 1;
+    const pred = held.tvl * p50 * size;
+    const base = held.tvl * gq.p50;
+    const low = held.tvl * p25 * size;
+    const high = held.tvl * p75 * size;
+    preds.push(pred);
+    bases.push(base);
+    actuals.push(held.mcap);
+    tvls.push(held.tvl);
+    apes.push(Math.abs(pred - held.mcap) / held.mcap);
+    baseApes.push(Math.abs(base - held.mcap) / held.mcap);
+    factors.push(Math.max(pred / held.mcap, held.mcap / pred));
+    if (held.mcap >= Math.min(low, high) && held.mcap <= Math.max(low, high)) inside++;
+  }
+  const n = rows.length;
+  const rho = spearman(preds, actuals);
+  const rhoTvl = spearman(tvls, actuals);
+  return {
+    n,
+    spearman: rho === null ? null : round6(rho),
+    spearman_tvl: rhoTvl === null ? null : round6(rhoTvl),
+    mdape: round6(median(apes) * 100),
+    mdape_baseline: round6(median(baseApes) * 100),
+    median_factor: round6(median(factors)),
+    band_coverage: round6(inside / n),
+  };
 }
 
 function nearestComps(p: Protocol, comps: CompRecord[]): NearestComp[] {
@@ -411,6 +570,25 @@ function fitModel(snapshot: Snapshot, eligible: Protocol[]): { meta: ModelMeta; 
     .sort((a, b) => a - b);
   const unknownDays = knownAges.length > 0 ? Math.round(quantile(knownAges, 0.5)) : 365;
 
+  const sizeOls = ols(
+    compRecords.map((c) => Math.log(c.tvl_usd)),
+    compRecords.map((c) => Math.log(Math.max(c.winsorized, 1e-9))),
+  );
+  if (sizeOls === null) throw new SnapshotError('the size slope needs a real cross-section');
+  const refTvl = median(compRecords.map((c) => c.tvl_usd));
+  const sizeSpearman = spearman(
+    compRecords.map((c) => Math.log(c.tvl_usd)),
+    compRecords.map((c) => Math.log(Math.max(c.winsorized, 1e-9))),
+  );
+  const validation = leaveOneOut(compRecords.map((c) => ({
+    category: c.category ?? 'Uncategorized',
+    tvl: c.tvl_usd,
+    mcap: c.mcap_usd,
+    raw: c.multiple,
+  })));
+  const [gMin, gMax] = growthBounds();
+  const [mMin, mMax] = maturityBounds();
+
   const meta: ModelMeta = {
     version: MODEL_VERSION,
     prior_k: PRIOR_K,
@@ -443,6 +621,20 @@ function fitModel(snapshot: Snapshot, eligible: Protocol[]): { meta: ModelMeta; 
     categories,
     comps: compRecords,
     token_no_mcap: snapshot.protocols.filter((p) => (p.gecko_id !== null || p.symbol !== null) && (p.mcap_usd === null || p.mcap_usd <= 0)).length,
+    size: {
+      slope: round6(sizeOls.b),
+      ref_tvl: Math.round(refTvl),
+      min: SIZE_MIN,
+      max: SIZE_MAX,
+      spearman: sizeSpearman === null ? null : round6(sizeSpearman),
+    },
+    validation,
+    bounds: {
+      growth: [gMin, gMax],
+      maturity: [mMin, mMax],
+      breadth: [BREADTH_MIN, BREADTH_MAX],
+      size: [SIZE_MIN, SIZE_MAX],
+    },
   };
 
   const score = (p: Protocol): Omit<Scored, 'protocol'> => {
@@ -460,6 +652,7 @@ function fitModel(snapshot: Snapshot, eligible: Protocol[]): { meta: ModelMeta; 
     const mat = maturityFactor(ageUsed);
     const bucket = breadthBucket(p.chains.length);
     const breadth = breadthFactors.get(bucket) ?? 1;
+    const sized = sizeFactor(p.tvl_usd, refTvl, sizeOls.b);
     const factors: FactorSet = {
       multiple,
       multiple_low: multipleLow,
@@ -477,15 +670,35 @@ function fitModel(snapshot: Snapshot, eligible: Protocol[]): { meta: ModelMeta; 
       breadth_bucket: bucket,
       breadth_factor: breadth,
       chain_count: p.chains.length,
+      size_factor: sized.factor,
+      size_raw: sized.raw,
     };
+    const formula = dollars(p.tvl_usd, multiple, sized.factor, g.factor, mat, breadth);
+    const low = dollars(p.tvl_usd, multipleLow, sized.factor, g.factor, mat, breadth);
+    const high = dollars(p.tvl_usd, multipleHigh, sized.factor, g.factor, mat, breadth);
+    const floor = dollars(p.tvl_usd, global.p25, SIZE_MIN, gMin, mMin, BREADTH_MIN);
+    const ceiling = dollars(p.tvl_usd, global.p75, SIZE_MAX, gMax, mMax, BREADTH_MAX);
+    let clamp: 'floor' | 'ceiling' | null = null;
+    let rankBase = formula;
+    if (rankBase < floor) {
+      rankBase = floor;
+      clamp = 'floor';
+    } else if (rankBase > ceiling) {
+      rankBase = ceiling;
+      clamp = 'ceiling';
+    }
     return {
       age,
       ageUsed,
       imputed,
       factors,
-      formula: dollars(p.tvl_usd, multiple, g.factor, mat, breadth),
-      low: dollars(p.tvl_usd, multipleLow, g.factor, mat, breadth),
-      high: dollars(p.tvl_usd, multipleHigh, g.factor, mat, breadth),
+      formula,
+      rankBase,
+      low: Math.min(low, rankBase),
+      high: Math.max(high, rankBase),
+      floor,
+      ceiling,
+      clamp,
       nearest: nearestComps(p, compRecords),
     };
   };
@@ -505,14 +718,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   tvlOrder.forEach((p, i) => tvlRank.set(p.slug, i + 1));
 
   const scored: Scored[] = eligible.map((protocol) => ({ protocol, ...score(protocol) }));
-  scored.sort((a, b) => b.formula - a.formula || b.protocol.tvl_usd - a.protocol.tvl_usd || (a.protocol.slug < b.protocol.slug ? -1 : a.protocol.slug > b.protocol.slug ? 1 : 0));
+  scored.sort((a, b) => b.rankBase - a.rankBase || b.formula - a.formula || b.protocol.tvl_usd - a.protocol.tvl_usd || (a.protocol.slug < b.protocol.slug ? -1 : a.protocol.slug > b.protocol.slug ? 1 : 0));
 
   let prev = Number.POSITIVE_INFINITY;
   const board: BoardRow[] = scored.map((s, i) => {
-    let implied = s.formula;
+    let implied = s.rankBase;
     if (implied >= prev) implied = prev - 1;
     if (implied < 1) throw new Error(`tie-break exhausted the dollar range at ${s.protocol.slug}`);
     prev = implied;
+    const call = farmCall(s.ageUsed, s.imputed, s.protocol.change_7d, s.protocol.tvl_usd, s.factors.comp_n);
     const farm = buildFarm(s.protocol, s.age, snapshot.as_of);
     const row: BoardRow = {
       rank: i + 1,
@@ -535,6 +749,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       formula_usd: s.formula,
       low_usd: s.low,
       high_usd: s.high,
+      floor_usd: s.floor,
+      ceiling_usd: s.ceiling,
+      clamp: s.clamp,
+      verdict: call.call,
+      verdict_why: call.why,
       model: s.factors,
       nearest: s.nearest,
       farm: farm.parts,
@@ -605,9 +824,12 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
       if (n < 20 || n > 600) return `${r.slug} step length ${n}`;
       if (/has no token/i.test(step)) return `${r.slug} says a protocol has no token`;
     }
-    const again = Math.max(1, Math.round(r.tvl_usd * r.model.multiple * r.model.growth_factor * r.model.maturity_factor * r.model.breadth_factor));
+    const again = Math.max(1, Math.round(r.tvl_usd * r.model.multiple * r.model.size_factor * r.model.growth_factor * r.model.maturity_factor * r.model.breadth_factor));
     if (again !== r.formula_usd) return `${r.slug} formula ${r.formula_usd} != recomputed ${again}`;
-    if (r.low_usd > r.formula_usd || r.formula_usd > r.high_usd) return `${r.slug} range does not contain the base`;
+    if (r.low_usd > r.high_usd) return `${r.slug} low above high`;
+    if (r.clamp === null && (r.low_usd > r.formula_usd || r.formula_usd > r.high_usd)) return `${r.slug} range does not contain the base`;
+    if (r.formula_usd < r.floor_usd && r.clamp !== 'floor') return `${r.slug} sits under the floor without a clamp`;
+    if (r.formula_usd > r.ceiling_usd && r.clamp !== 'ceiling') return `${r.slug} sits over the ceiling without a clamp`;
   }
   return null;
 }
