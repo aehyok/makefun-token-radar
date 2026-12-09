@@ -1,5 +1,11 @@
 # Unissued
 
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/aehyok/makefun-token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/aehyok/makefun-token-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+
+Entered in make.fun's [Build the best token launch radar](https://make.fun/bounty/token-radar-01) bounty ($1,325 in USDC).
+
 A token-launch radar for the make.fun bounty `token-radar-01`. It reads one DefiLlama snapshot, ranks every eligible protocol that records no token, and writes a static dashboard plus the dossier the judge reads.
 
 The board is not a TVL sort. Implied value is what that TVL would be worth at the market-cap multiples of tokens that already trade, adjusted by a small growth factor, a durability factor for how long the protocol has been listed while it records no token, and a tight chain-breadth factor. Nothing in the rank is a list of names. Protocols whose token already trades are the comp set, on a separate Live tokens view, not on the board.
