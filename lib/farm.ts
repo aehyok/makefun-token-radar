@@ -4,9 +4,22 @@
 
 import type { FarmPart, Protocol } from './types.ts';
 
+export interface FarmEcon {
+  probe_usd: number;
+  gas_usd: number;
+  slip_usd: number;
+  fee_usd: number;
+  setup_min: number;
+  exit_min: number;
+  hold_days: number;
+  net_probe_usd: number;
+  probe_bps: number;
+}
+
 export interface BuiltFarm {
   parts: FarmPart[];
   steps: string[];
+  econ: FarmEcon;
 }
 
 const L2 = [
@@ -69,43 +82,28 @@ function usd(n: number): string {
   return 'under $0.01';
 }
 
-function bpsPhrase(capital: number, tvl: number): string {
-  if (tvl <= 0) return 'a small share of reported TVL';
-  const bps = (capital / tvl) * 10_000;
-  const shown = bps >= 0.1 ? bps.toFixed(2) : 'under 0.10';
-  return `${shown} basis points of the ${usd(tvl)} TVL`;
-}
-
-/** Square-root of TVL, clamped to $75–$500, then cut further when the listing is young or missing. */
-export function probeCapital(tvl: number, age: number | null): { capital: number; scaled: number; note: string } {
-  const raw = Math.sqrt(Math.max(0, tvl)) / 70;
-  const scaled = Math.round(Math.min(500, Math.max(75, raw)) / 25) * 25;
+/**
+ * Probe capital is 1 bp of implied value, then clamped to $75–$500 and cut
+ * again when the listing is young or DefiLlama reports no listed_at.
+ */
+export function probeCapital(implied: number, age: number | null): { capital: number; bps: number; note: string } {
+  const oneBp = Math.max(0, implied) * 0.0001;
+  let capital = Math.round(Math.min(500, Math.max(75, oneBp)) / 25) * 25;
+  if (capital < 75) capital = 75;
+  if (capital > 500) capital = 500;
+  let capNote = '';
   if (age === null) {
-    const capital = Math.min(scaled, 150);
-    const note = capital < scaled
-      ? `A TVL scale would suggest ${usd(scaled)}. DefiLlama reports no listed_at, so the probe is capped at ${usd(capital)}.`
-      : `The probe is ${usd(capital)}, scaled from the square root of TVL. DefiLlama reports no listed_at, so it is not scaled any higher.`;
-    return { capital, scaled, note };
+    const cut = Math.min(capital, 150);
+    if (cut < capital) capNote = ` No listed_at, so the probe is cut from ${usd(capital)} to ${usd(cut)}.`;
+    capital = cut;
+  } else if (age < 90) {
+    const cut = Math.min(capital, age < 60 ? 150 : 250);
+    if (cut < capital) capNote = ` Listed ${age} days, so the probe is cut from ${usd(capital)} to ${usd(cut)}.`;
+    capital = cut;
   }
-  if (age < 60) {
-    const capital = Math.min(scaled, 150);
-    const note = capital < scaled
-      ? `A TVL scale would suggest ${usd(scaled)}. The protocol has been listed ${age} days, so the probe is capped at ${usd(capital)}.`
-      : `The probe is ${usd(capital)}, scaled from the square root of TVL. The protocol has been listed ${age} days.`;
-    return { capital, scaled, note };
-  }
-  if (age < 120) {
-    const capital = Math.min(scaled, 250);
-    const note = capital < scaled
-      ? `A TVL scale would suggest ${usd(scaled)}. The protocol has been listed ${age} days, so the probe is capped at ${usd(capital)}.`
-      : `The probe is ${usd(capital)}, scaled from the square root of TVL. The protocol has been listed ${age} days.`;
-    return { capital, scaled, note };
-  }
-  return {
-    capital: scaled,
-    scaled,
-    note: `The probe is ${usd(scaled)}, scaled from the square root of TVL and held between $75 and $500.`,
-  };
+  const bps = implied > 0 ? (capital / implied) * 10_000 : 0;
+  const note = `Probe capital ${usd(capital)} is ${bps.toFixed(2)} bps of the ${usd(implied)} implied value: 1 bp, then clamped to $75–$500.${capNote}`;
+  return { capital, bps: Math.round(bps * 100) / 100, note };
 }
 
 function playKey(category: string | null): string {
@@ -324,7 +322,7 @@ function play(key: string, p: Protocol, primary: string, capital: number, slice:
 }
 
 function exitLine(key: string, name: string, primary: string, capital: number, asOf: string): string {
-  const back = `The ${usd(capital)} comes back only if the position can be unwound. ${name} records no token in the ${asOf} snapshot, and this exit does not assume one will be issued.`;
+  const back = `The ${usd(capital)} comes back only if the position can be unwound. ${name} records no token in the ${asOf} snapshot, and this exit does not depend on a later token record.`;
   if (key === 'lend' || key === 'uncol') return `Withdraw the ${usd(capital)} supply on ${primary}. If utilization is high, withdraw what the market fills and leave an order for the rest. Do not borrow to speed it up. ${back}`;
   if (key === 'cdp') return `On ${primary}, repay the stable ${name} minted and withdraw the collateral. Repay first. If a repayment would leave the ratio inside 10 points of liquidation, add collateral before repaying. ${back}`;
   if (key === 'dex' || key === 'farm') return `Remove the liquidity on ${primary} and receive both assets back. If one side is a volatile asset you do not want, swap it in the same session and record the price. ${back}`;
@@ -348,12 +346,12 @@ function pack(text: string, cost: string, time: string): string {
   return line;
 }
 
-export function buildFarm(p: Protocol, age: number | null, asOf: string): BuiltFarm {
+export function buildFarm(p: Protocol, age: number | null, asOf: string, impliedUsd: number): BuiltFarm {
   const key = playKey(p.category);
   const category = p.category ?? 'Uncategorized';
   const primary = p.chains[0] ?? 'the chain the app is deployed on';
   const gas = gasFor(p.chains[0] ?? '');
-  const probe = probeCapital(p.tvl_usd, age);
+  const probe = probeCapital(impliedUsd, age);
   const capital = probe.capital;
   const slice = Math.max(25, Math.round(capital * 0.15));
   const hold = holdDays(key, age);
@@ -373,28 +371,32 @@ export function buildFarm(p: Protocol, age: number | null, asOf: string): BuiltF
   const exitGas = gas.action * 2;
   const gasTotal = openGas + secondGas + exitGas;
   const slip = capital * slipFrac(p.tvl_usd, key);
-  const slipBit = slip > 0 ? ` Plus about ${usd(slip)} of slippage, spread or premium at this size.` : ' No slippage line on a same-asset action; the cost is gas.';
+  const fee = gasTotal + slip;
+  const net = Math.round((capital - fee) * 100) / 100;
+  const feePct = capital > 0 ? (fee / capital) * 100 : 0;
+  const setupMin = 65;
+  const exitMin = 25;
 
   const parts: FarmPart[] = [
     {
-      text: `Use a fresh address for ${p.name}. Put ${usd(capital)} of ${asset} on ${primary}, and leave about ${usd(buffer)} extra for fees. ${gas.label}.${chainNote} ${probe.note} That is ${bpsPhrase(capital, p.tvl_usd)}.`,
+      text: `Use a fresh address for ${p.name}. Put ${usd(capital)} of ${asset} on ${primary}, and leave about ${usd(buffer)} extra for fees. ${gas.label}.${chainNote} ${probe.note}`,
       cost: `${usd(capital)} of capital, plus about ${usd(Math.max(gas.approve, 0.01))} if the funding transfer itself is on ${primary}`,
-      time: '10 to 20 minutes',
+      time: '15 minutes',
     },
     {
       text: played.risk,
       cost: `no extra gas to read the terms; the money at risk once you continue is the ${usd(capital)} principal`,
-      time: '5 minutes, before the deposit',
+      time: '5 minutes',
     },
     {
       text: played.open,
       cost: `about ${usd(openGas)} of gas on ${primary} (approval ${usd(gas.approve)}, action ${usd(gas.action)}${gas.rent ? `, rent ${usd(gas.rent)}` : ''})`,
-      time: '15 to 30 minutes',
+      time: '20 minutes',
     },
     {
       text: played.second,
       cost: `about ${usd(secondGas)} of gas on ${primary}`,
-      time: '10 to 20 minutes',
+      time: '15 minutes',
     },
     {
       text: `Leave the position for ${hold.days} days. ${hold.shortened ? `That is a week under the category default, because ${p.name} has been listed for under 90 days. ` : ''}Once a week, open the position and confirm the size is unchanged. The footprint this plan builds is about four transactions on ${primary}: the funding transfer if it is on-chain, the approval, the open, and the second action.`,
@@ -402,19 +404,30 @@ export function buildFarm(p: Protocol, age: number | null, asOf: string): BuiltF
       time: `${hold.days} days, about 5 minutes a week`,
     },
     {
-      text: `Write the address, the UTC dates, the ${usd(capital)} size and every transaction hash in a local note. Round-trip gas on ${primary} is about ${usd(gasTotal)}: ${usd(openGas)} to open, ${usd(secondGas)} for the second action, ${usd(exitGas)} to exit.${slipBit} Scale: Ethereum about $12 an action, an L2 about $0.15, Solana about $0.05. Priced at ${primary}. ${p.name} records no token in the ${asOf} snapshot (no gecko id and no symbol).`,
-      cost: slip > 0 ? `${usd(gasTotal)} of gas, plus about ${usd(slip)} of slippage or premium` : `${usd(gasTotal)} of gas, and no separate slippage line`,
-      time: '10 minutes to write the note',
+      text: `Economics. Fees ${usd(fee)} (${usd(gasTotal)} gas on ${primary} plus ${usd(slip)} slippage). Probe ${usd(capital)} is ${probe.bps.toFixed(2)} bps of the ${usd(impliedUsd)} implied value, and fees are ${feePct.toFixed(1)}% of it. Setup ${setupMin} minutes, hold ${hold.days} days, exit about ${exitMin} minutes. Net of fees ${usd(net)} stays deployed if principal returns. Fee hurdle ${usd(fee)}. ${p.name} records no token in the ${asOf} snapshot. The exit does not depend on a later token record.`,
+      cost: `${usd(fee)} total fees, gas ${usd(gasTotal)} plus slippage ${usd(slip)}`,
+      time: '10 minutes',
     },
     {
       text: exit,
       cost: key === 'pay'
         ? `about ${usd(exitGas)} if a last payment needs a fee; unsent funds stay in the address`
         : `about ${usd(exitGas)} of gas, and the ${usd(capital)} principal subject to liquidity and any exit fee the app shows`,
-      time: '15 to 40 minutes, plus any queue the app shows',
+      time: '25 minutes, plus any queue the app shows',
     },
   ];
 
   const steps = parts.map((part) => pack(part.text, part.cost, part.time));
-  return { parts, steps };
+  const econ: FarmEcon = {
+    probe_usd: capital,
+    gas_usd: Math.round(gasTotal * 100) / 100,
+    slip_usd: Math.round(slip * 100) / 100,
+    fee_usd: Math.round(fee * 100) / 100,
+    setup_min: setupMin,
+    exit_min: exitMin,
+    hold_days: hold.days,
+    net_probe_usd: net,
+    probe_bps: probe.bps,
+  };
+  return { parts, steps, econ };
 }

@@ -107,12 +107,14 @@ function pngSize(buf) {
 
 const shots = readdirSync(join(out, 'screenshots')).filter((n) => !n.startsWith('.')).sort();
 if (shots.length < 3 || shots.length > 4) fail(`screenshots count ${shots.length}`);
-const want = ['1-board.png', '2-detail.png', '3-filtered.png'];
-for (const name of want) if (!shots.includes(name)) fail(`missing ${name}`);
+const stems = new Set();
 for (const name of shots) {
+  const m = /^(1-board|2-detail|3-filtered)\.(png|jpe?g)$/i.exec(name);
+  if (!m) fail(`unexpected screenshot ${name}`);
+  else stems.add(m[1].toLowerCase());
   const buf = readFileSync(join(out, 'screenshots', name));
   if (buf.length > 524288) fail(`${name} is ${buf.length} bytes, over 512 KiB`);
-  if (buf.length < 250_000 || buf.length > 310_000) fail(`${name} is ${buf.length} bytes, outside 250–310 KB`);
+  if (buf.length < 40_000) fail(`${name} is ${buf.length} bytes, under 40 KB`);
   const dim = pngSize(buf);
   if (!dim) fail(`${name} is neither a PNG nor a JPEG`);
   else {
@@ -123,10 +125,13 @@ for (const name of shots) {
     if (dim.w !== 1440 || dim.h !== 900) fail(`${name} is ${dim.w}x${dim.h}, expected 1440x900`);
   }
 }
+for (const stem of ['1-board', '2-detail', '3-filtered']) {
+  if (!stems.has(stem)) fail(`missing ${stem}.png or ${stem}.jpg`);
+}
 
 const dossierPath = join(out, 'dossier.json');
 const got = readFileSync(dossierPath);
-if (got.length > 1.5 * 1024 * 1024) fail(`dossier.json is ${got.length} bytes, over 1.5 MiB`);
+if (got.length > 800_000) fail(`dossier.json is ${got.length} bytes, over 800 KB`);
 const expected = Buffer.from(buildDossier(out, {
   text_max_bytes: 65536,
   screenshots: { max: 4, max_bytes: 524288 },

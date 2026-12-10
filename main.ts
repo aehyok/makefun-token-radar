@@ -85,7 +85,14 @@ if (text.includes('[Cut at') || text.includes('not shown')) {
 }
 
 const moved = board.filter((r) => r.rank !== r.tvl_rank).length;
+const v = radar.model.validation;
+const calls = { FARM: 0, WATCH: 0, SKIP: 0 };
+for (const r of board) calls[r.verdict]++;
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows, ${radar.model.global.n} comps, trimmed median ${radar.model.global.p50}x\n` +
-    `token radar: ${moved} ranks differ from a TVL sort; wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, dashboard, ${shots.length} screenshots, dossier.json\n`,
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows, ${radar.model.fit.n} comps\n` +
+    `token radar: LOO Spearman ${v.loo_spearman} vs TVL ${v.loo_spearman_tvl} (lift ${v.loo_lift}); split ${v.split_spearman} vs ${v.split_spearman_tvl} (lift ${v.split_lift}); MdAPE ${v.loo_mdape} vs ${v.loo_mdape_baseline}\n` +
+    `token radar: peer AUC ${radar.model.peer.auc} Brier ${radar.model.peer.brier}; repeat AUC ${radar.model.peer.auc_repeat} Brier ${radar.model.peer.brier_repeat}\n` +
+    `token radar: curve a ${radar.model.fit.a} b ${radar.model.fit.b}; clamped ${radar.model.sanity.clamped}; verdicts FARM ${calls.FARM} WATCH ${calls.WATCH} SKIP ${calls.SKIP}; ${moved} ranks differ from TVL\n` +
+    `token radar: extras growth ${radar.model.extras.growth.loo_lift_vs_curve}/${radar.model.extras.growth.split_lift_vs_curve} age ${radar.model.extras.age.loo_lift_vs_curve}/${radar.model.extras.age.split_lift_vs_curve} breadth ${radar.model.extras.breadth.loo_lift_vs_curve}/${radar.model.extras.breadth.split_lift_vs_curve}\n` +
+    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, dashboard, ${shots.length} screenshots, dossier.json (${dossierBytes.length} bytes)\n`,
 );
